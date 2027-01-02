@@ -1253,6 +1253,22 @@ async def show_mcp_from_enterprise(
     return card
 
 
+def _show_install_record(
+    target: str, *, source_id: str | None, scoped_source_id: str
+) -> Any | None:
+    """Resolve the installed record; an explicit enterprise source never crosses over."""
+    record = _state().get(target, source_id=source_id)
+    if record is None:
+        record = _state().get_by_package_id(target)
+        if (
+            record is not None
+            and scoped_source_id
+            and normalize_install_source_id(record.source_id) != scoped_source_id
+        ):
+            return None
+    return record
+
+
 async def show_mcp_with_hub(
     identifier: str,
     *,
@@ -1264,7 +1280,17 @@ async def show_mcp_with_hub(
     source: str | None = None,
 ) -> dict[str, Any] | None:
     target = registry.validate_mcp_name_path(identifier)
-    if _is_enterprise_edition():
+    enterprise = _is_enterprise_edition()
+    requested_source_id = str(source_id or "").strip()
+    # An explicit enterprise source scopes local lookups: an install from
+    # another source must neither answer the request nor mark the card
+    # installed.
+    scoped_source_id = (
+        normalize_install_source_id(requested_source_id)
+        if enterprise and requested_source_id
+        else ""
+    )
+    if enterprise:
         # Service-name lookup prefers the template preset so a leftover
         # same-name plaza/custom package cannot hide the admin-delivered card.
         # Do not skip that match just because an installed hub record uses the
@@ -1282,8 +1308,8 @@ async def show_mcp_with_hub(
 
     local = registry.get_mcp(target)
     if local is not None:
-        record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
-            target
+        record = _show_install_record(
+            target, source_id=source_id, scoped_source_id=scoped_source_id
         )
         if record is not None and record.update_time:
             local = {**local, "update_time": record.update_time}
@@ -1298,10 +1324,11 @@ async def show_mcp_with_hub(
                 "version": record.version,
                 "installedVersion": record.version,
             }
-        return {**local, "id": target, "package_name": target, "installed": True}
+        if record is not None or not scoped_source_id:
+            return {**local, "id": target, "package_name": target, "installed": True}
 
-    record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
-        target
+    record = _show_install_record(
+        target, source_id=source_id, scoped_source_id=scoped_source_id
     )
     if record is not None and (_hub_root() / record.package_id).is_dir():
         detail = registry.get_mcp(record.package_id)
@@ -1318,19 +1345,18 @@ async def show_mcp_with_hub(
                 "installedVersion": record.version,
             }
 
-    if _is_enterprise_edition():
-        resolved_source_id = str(source_id or "").strip()
-        if not resolved_source_id:
+    if enterprise:
+        if not requested_source_id:
             raise ValueError("source_id is required")
         enterprise_detail = await show_mcp_from_enterprise(
             target,
-            source_id=resolved_source_id,
+            source_id=requested_source_id,
             manager=manager,
             metadata=metadata,
         )
         if enterprise_detail is None:
             raise ValueError(
-                f"connector source is not registered: {resolved_source_id}"
+                f"connector source is not registered: {requested_source_id}"
             )
         return enterprise_detail
 
