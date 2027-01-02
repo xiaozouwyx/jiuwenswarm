@@ -38,10 +38,15 @@ class RuntimeEvent:
 
     @property
     def waits_for_user_input(self) -> bool:
-        """Only explicit plan approvals opt in to idle user waits."""
+        """Plan approvals and ask-user interrupts opt in to idle user waits."""
+        if self.event_type != "chat.ask_user_question":
+            return False
+        payload = self.payload or {}
+        if payload.get("plan_approval_kind") == "plan_approval":
+            return True
         return (
-            self.event_type == "chat.ask_user_question"
-            and (self.payload or {}).get("plan_approval_kind") == "plan_approval"
+            payload.get("source") == "ask_user_interrupt"
+            and bool(str(payload.get("interrupt_id") or "").strip())
         )
 
     def to_dict(self) -> dict[str, Any]:
